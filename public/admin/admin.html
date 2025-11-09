@@ -188,13 +188,8 @@
           }, 1500);
         });
 
-      // Check if already logged in
-      if (
-        localStorage.getItem("adminToken") ||
-        sessionStorage.getItem("adminToken")
-      ) {
-        window.location.href = "./admin/dashboard.html";
-      }
+      // Gỡ bỏ tự động chuyển hướng sang dashboard để luôn cho phép hiển thị form đăng nhập.
+      // Nếu muốn tự động vào dashboard, có thể bật lại bằng đoạn check token.
 
       // Add input focus effects
       document.querySelectorAll(".form-control").forEach((input) => {

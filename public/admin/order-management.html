@@ -572,12 +572,25 @@
         return '<span class="status-badge status-inactive">Đã hủy</span>';
       }
 
+      // Lọc đơn hàng theo tham số URL (customerName/customerId)
+      function getFilteredOrders() {
+        const urlParams = new URLSearchParams(window.location.search);
+        const filterCustomerName = urlParams.get('customerName');
+        // Với dữ liệu mock hiện tại không có customerId, ưu tiên lọc theo tên
+        let filtered = orders.slice();
+        if (filterCustomerName) {
+          filtered = filtered.filter(o => (o.customer || '').toLowerCase() === filterCustomerName.toLowerCase());
+        }
+        return { filtered, filterCustomerName };
+      }
+
       function renderOrdersTable() {
         const tbody = document.querySelector(".admin-table tbody");
         if (!tbody) return;
+        const { filtered, filterCustomerName } = getFilteredOrders();
         const start = (currentPage - 1) * itemsPerPage;
         const end = start + itemsPerPage;
-        const pageItems = orders.slice(start, end);
+        const pageItems = filtered.slice(start, end);
         tbody.innerHTML = pageItems
           .map(
             (o) => `
@@ -611,13 +624,19 @@
           )
           .join("");
         const totalSpan = document.querySelector(".card-header .text-muted");
-        if (totalSpan)
-          totalSpan.textContent = `Tổng: ${orders.length} đơn hàng`;
+        if (totalSpan) {
+          if (filterCustomerName) {
+            totalSpan.textContent = `Khách hàng: ${filterCustomerName} - Tổng: ${filtered.length} đơn hàng`;
+          } else {
+            totalSpan.textContent = `Tổng: ${orders.length} đơn hàng`;
+          }
+        }
       }
 
       function loadCurrentPageData() {
         renderOrdersTable();
-        setupPagination(orders.length, currentPage, itemsPerPage);
+        const { filtered } = getFilteredOrders();
+        setupPagination(filtered.length, currentPage, itemsPerPage);
       }
 
       function viewOrder(orderId) {
@@ -721,6 +740,12 @@
 
       document.addEventListener("DOMContentLoaded", function () {
         loadCurrentPageData();
+        // Thông báo nếu đang lọc theo khách hàng
+        const urlParams = new URLSearchParams(window.location.search);
+        const cname = urlParams.get('customerName');
+        if (cname) {
+          showAlert(`Đang xem lịch sử mua hàng của khách hàng: ${cname}`, 'info');
+        }
       });
     </script>
 

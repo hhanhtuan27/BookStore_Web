@@ -50,13 +50,35 @@ function setupEventListeners() {
         select.addEventListener('change', handleFilter);
     });
     
-    // Modal close buttons
-    const closeButtons = document.querySelectorAll('.close, .modal');
-    closeButtons.forEach(btn => {
-        btn.addEventListener('click', function(e) {
-            if (e.target === this) {
-                closeModal(this.closest('.modal'));
+    // Modal close behaviors
+    // 1) Close when clicking the overlay (outside modal-content) only IF allowed
+    const modals = document.querySelectorAll('.modal');
+    modals.forEach(modal => {
+        // Click on overlay closes only when data-overlay-close="true"
+        modal.addEventListener('click', function(e) {
+            if (e.target === modal) {
+                const allowOverlayClose = String(modal.dataset.overlayClose || '').toLowerCase() === 'true';
+                if (!allowOverlayClose) return; // prevent unexpected close while typing
+                closeModal(modal);
             }
+        });
+        // Clicks inside content should NOT bubble to overlay
+        const content = modal.querySelector('.modal-content');
+        if (content) {
+            content.addEventListener('click', (e) => {
+                e.stopPropagation();
+            });
+        }
+    });
+
+    // 2) Header X buttons explicitly close their own modal
+    const headerCloseButtons = document.querySelectorAll('.modal .close');
+    headerCloseButtons.forEach(btn => {
+        btn.addEventListener('click', function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const modal = this.closest('.modal');
+            if (modal) closeModal(modal);
         });
     });
 }
@@ -438,28 +460,189 @@ function handleAdd(formId, apiEndpoint) {
 }
 
 function handleEdit(id, formId, apiEndpoint) {
-    // Load data for editing
+    // Mở modal chỉnh sửa
     const modal = document.getElementById(formId.replace('Form', 'Modal'));
     openModal(modal.id);
-    
-    // Simulate loading data
-    setTimeout(() => {
-        // Populate form with data
-        showAlert('Dữ liệu đã được tải', 'info');
-    }, 500);
+
+    const form = document.getElementById(formId);
+    if (!form) {
+        showAlert('Không tìm thấy form chỉnh sửa', 'danger');
+        return;
+    }
+
+    // Hiển thị trạng thái loading trên nút cập nhật (nếu tồn tại)
+    const submitBtn = form.querySelector('button[type="submit"]');
+    let originalBtnHtml;
+    if (submitBtn) {
+        originalBtnHtml = submitBtn.innerHTML;
+        submitBtn.innerHTML = '<span class="loading"></span> Đang tải dữ liệu...';
+        submitBtn.disabled = true;
+    }
+
+    // Nếu có dữ liệu trong mảng customers (đã tải danh sách) thì thử lấy từ local trước để hiển thị nhanh
+    const localData = Array.isArray(window.customers) ? window.customers.find(c => String(c.id) === String(id)) : null;
+    if (localData) {
+        populateEditForm(localData);
+    }
+
+    // Gọi API lấy dữ liệu chi tiết (đảm bảo đồng bộ dữ liệu mới nhất)
+    const token = localStorage.getItem('adminToken');
+    const base = (apiEndpoint || '/api/customers').replace(/\/$/, '');
+    fetch(`${base}/${id}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+    })
+        .then(async res => {
+            if (res.status === 401) {
+                showAlert('Phiên đăng nhập hết hạn, vui lòng đăng nhập lại', 'danger');
+                localStorage.removeItem('adminToken');
+                setTimeout(() => window.location.href = 'login.html', 1200);
+                return null;
+            }
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                showAlert(err.message || 'Tải thông tin khách hàng thất bại', 'danger');
+                return null;
+            }
+            return res.json();
+        })
+        .then(data => {
+            if (data) {
+                populateEditForm(data);
+                showAlert('Đã tải dữ liệu khách hàng', 'info');
+            }
+        })
+        .catch(() => {
+            showAlert('Lỗi kết nối máy chủ', 'danger');
+        })
+        .finally(() => {
+            if (submitBtn) {
+                submitBtn.innerHTML = originalBtnHtml || '<i class="fas fa-save"></i> Cập nhật';
+                submitBtn.disabled = false;
+            }
+        });
+}
+
+// Điền dữ liệu vào form chỉnh sửa
+function populateEditForm(data) {
+    if (!data) return;
+    const idInput = document.getElementById('editUserId');
+    const fullNameInput = document.getElementById('editFullName');
+    const emailInput = document.getElementById('editEmail');
+    const phoneInput = document.getElementById('editPhone');
+    const addressInput = document.getElementById('editAddress');
+    const statusSelect = document.getElementById('editStatus');
+
+    if (idInput) idInput.value = data.id || data.userId || '';
+    if (fullNameInput) fullNameInput.value = data.fullName || data.name || '';
+    if (emailInput) emailInput.value = data.email || '';
+    if (phoneInput) phoneInput.value = data.phone || data.phoneNumber || '';
+    if (addressInput) addressInput.value = data.address || '';
+    if (statusSelect) statusSelect.value = (data.status === 'inactive' ? 'inactive' : 'active');
 }
 
 function handleDelete(id, itemName) {
-    if (confirm(`Bạn có chắc chắn muốn xóa ${itemName} này?`)) {
-        // Show loading
+    if (!confirm(`Bạn có chắc chắn muốn xóa ${itemName} này?`)) return;
+
+    // Nếu là khách hàng, gọi API thật để xóa vĩnh viễn
+    const isCustomer = (itemName || '').toLowerCase().includes('khách hàng') || (itemName || '').toLowerCase() === 'customer';
+    if (isCustomer) {
+        const token = localStorage.getItem('adminToken');
+        if (!token) {
+            showAlert('Bạn chưa đăng nhập', 'danger');
+            window.location.href = 'login.html';
+            return;
+        }
         showAlert('Đang xóa...', 'info');
-        
-        // Simulate API call
-        setTimeout(() => {
-            showAlert('Xóa thành công!', 'success');
-            loadCurrentPageData();
-        }, 1000);
+        const base = (typeof apiBase !== 'undefined' ? String(apiBase).replace(/\/$/, '') : '/api/customers');
+        const doDelete = (endpoint) => fetch(`${endpoint}/${id}`, {
+            method: 'DELETE',
+            headers: {
+                Authorization: `Bearer ${token}`
+            }
+        });
+        doDelete(base).then(async (res) => {
+            if (res.status === 401) {
+                showAlert('Phiên đăng nhập hết hạn, vui lòng đăng nhập lại', 'danger');
+                localStorage.removeItem('adminToken');
+                setTimeout(() => window.location.href = 'login.html', 1200);
+                return;
+            }
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                    // Nếu backend trả về 404 endpoint không tồn tại – map thông điệp rõ ràng hơn
+                    if (res.status === 404 && (err.message || '').toLowerCase().includes('endpoint')) {
+                    // Thử lại với base tuyệt đối tới server chạy mặc định (phòng khi đang mở trang từ origin khác)
+                    const absoluteBase = 'http://localhost:3000/api/customers';
+                    if (!String(base).startsWith('http://localhost:3000')) {
+                        doDelete(absoluteBase).then(async (res2) => {
+                            if (res2.ok) {
+                                // thành công ở lần retry
+                                showAlert('Xóa thành công!', 'success');
+                                const tbody = document.querySelector('.admin-table tbody');
+                                if (tbody) {
+                                    const row = Array.from(tbody.querySelectorAll('tr')).find(r => r.querySelector('td') && r.querySelector('td').textContent == id);
+                                    if (row) row.remove();
+                                }
+                                if (typeof customers !== 'undefined' && Array.isArray(customers)) {
+                                    customers = customers.filter(c => String(c.id) !== String(id));
+                                    const totalSpan = document.querySelector('.card-header .text-muted');
+                                    if (totalSpan) totalSpan.textContent = `Tổng: ${customers.length} khách hàng`;
+                                }
+                                if (typeof reapplyStatusFilter === 'function') reapplyStatusFilter();
+                                if (typeof loadCurrentPageData === 'function' && !document.querySelector('.admin-table tbody tr')) {
+                                    loadCurrentPageData();
+                                }
+                                return;
+                            }
+                            const err2 = await res2.json().catch(() => ({}));
+                            showAlert(err2.message || 'Xóa khách hàng thất bại', 'danger');
+                        }).catch(() => showAlert('Lỗi kết nối máy chủ', 'danger'));
+                        return;
+                    }
+                    showAlert('API xóa khách hàng không tồn tại trên server', 'danger');
+                    } else {
+                        showAlert(err.message || 'Xóa khách hàng thất bại', 'danger');
+                    }
+                return;
+            }
+                // Xóa thành công – cập nhật UI ngay thay vì đợi reload để tránh flicker
+                showAlert('Xóa thành công!', 'success');
+                const tbody = document.querySelector('.admin-table tbody');
+                if (tbody) {
+                    const row = Array.from(tbody.querySelectorAll('tr')).find(r => r.querySelector('td') && r.querySelector('td').textContent == id);
+                    if (row) row.remove();
+                }
+                // Cập nhật biến customers nếu tồn tại trong scope global trang user-management
+                if (typeof customers !== 'undefined' && Array.isArray(customers)) {
+                    const before = customers.length;
+                    customers = customers.filter(c => String(c.id) !== String(id));
+                    // Cập nhật tổng (nếu phần header hiển thị)
+                    const totalSpan = document.querySelector('.card-header .text-muted');
+                    if (totalSpan) totalSpan.textContent = `Tổng: ${customers.length} khách hàng`;
+                }
+                // Áp lại filter hiện tại (nếu có)
+                if (typeof reapplyStatusFilter === 'function') {
+                    reapplyStatusFilter();
+                }
+                // Nếu muốn đồng bộ phân trang chính xác (trường hợp xóa trang cuối), gọi reload
+                if (typeof loadCurrentPageData === 'function') {
+                    // Chỉ reload nếu bảng rỗng sau xóa
+                    if (!document.querySelector('.admin-table tbody tr')) {
+                        loadCurrentPageData();
+                    }
+                }
+        }).catch(() => {
+            showAlert('Lỗi kết nối máy chủ', 'danger');
+        });
+        return;
     }
+
+    // Mặc định: vẫn dùng giả lập cho các loại khác
+    showAlert('Đang xóa...', 'info');
+    setTimeout(() => {
+        showAlert('Xóa thành công!', 'success');
+        loadCurrentPageData();
+    }, 800);
 }
 
 function handleStatusChange(id, currentStatus, itemName) {
