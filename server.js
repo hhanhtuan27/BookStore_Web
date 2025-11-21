@@ -24,19 +24,28 @@ app.use(express.urlencoded({ extended: true }));
 // Serve toàn bộ file static từ thư mục public
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Kết nối MySQL
-const db = mysql.createConnection({
-  host: 'localhost',
-  user: 'root',           // đổi nếu cần
-  password: '123456',     // đổi theo password MySQL của bạn
-  database: 'bookstore'   // phải trùng với database vừa tạo
-});
+// Kết nối MySQL — lấy cấu hình từ biến môi trường để dễ cấu hình và an toàn hơn
+const dbConfig = {
+  host: process.env.DB_HOST || 'localhost',
+  user: process.env.DB_USER || 'root',
+  password: process.env.DB_PASSWORD || '',
+  database: process.env.DB_NAME || 'products',
+  port: process.env.DB_PORT ? Number(process.env.DB_PORT) : undefined
+};
+
+const db = mysql.createConnection(dbConfig);
 
 db.connect(err => {
-  if(err){
+  if (err) {
     console.error('Kết nối thất bại:', err);
+    if (err && err.code === 'ER_ACCESS_DENIED_ERROR') {
+      console.error('Lỗi xác thực MySQL (ER_ACCESS_DENIED_ERROR). Kiểm tra:');
+      console.error(" - Biến môi trường: DB_USER, DB_PASSWORD, DB_HOST, DB_PORT, DB_NAME");
+      console.error(" - Tài khoản MySQL có quyền truy cập từ 'localhost' hay không và mật khẩu chính xác");
+      console.error("Ví dụ (PowerShell): $env:DB_USER='root'; $env:DB_PASSWORD='yourpass'; $env:DB_NAME='products'; node server.js");
+    }
   } else {
-    console.log('Đã kết nối MySQL thành công!');
+    console.log('Đã kết nối MySQL thành công! (host=%s, database=%s)', dbConfig.host, dbConfig.database);
   }
 });
 
@@ -52,6 +61,18 @@ app.post('/auth/login', (req, res) => {
     return res.json({ token, user: { username, role: 'admin' } });
   }
   return res.status(401).json({ message: 'Thông tin đăng nhập không hợp lệ' });
+});
+
+// Serve login page when visited via browser (GET).
+// This avoids the 404 fallback for people opening /auth/login directly.
+app.get('/auth/login', (req, res) => {
+  const filePath = path.join(__dirname, 'public', 'admin', 'login.html');
+  res.sendFile(filePath, err => {
+    if (err) {
+      console.error('Cannot send login page:', err);
+      return res.status(404).json({ message: 'Không tìm thấy trang login' });
+    }
+  });
 });
 
 function requireAuth(req, res, next) {
@@ -72,8 +93,8 @@ app.get('/auth/me', requireAuth, (req, res) => {
 });
 
 // ===== API công khai =====
-app.get('/books', (req, res) => {
-  db.query('SELECT * FROM books', (err, results) => {
+app.get('/products', (req, res) => {
+  db.query('SELECT * FROM products', (err, results) => {
     if(err) return res.status(500).json(err);
     res.json(results);
   });
@@ -101,7 +122,7 @@ app.post('/orders', (req, res) => {
 app.get('/api/categories', requireAuth, (req, res) => {
   const sql = `
     SELECT c.CategoryID, c.CategoryName, c.Description, c.CreatedAt, c.Status,
-           (SELECT COUNT(*) FROM books b WHERE b.CategoryID = c.CategoryID) AS ProductCount
+           (SELECT COUNT(*) FROM products b WHERE b.CategoryID = c.CategoryID) AS ProductCount
     FROM categories c
     ORDER BY c.CategoryID DESC`;
   db.query(sql, (err, rows) => {
@@ -122,7 +143,7 @@ app.get('/api/categories/:id', requireAuth, (req, res) => {
   const id = req.params.id;
   const sql = `
     SELECT c.CategoryID, c.CategoryName, c.Description, c.CreatedAt, c.Status,
-           (SELECT COUNT(*) FROM books b WHERE b.CategoryID = c.CategoryID) AS ProductCount
+           (SELECT COUNT(*) FROM products b WHERE b.CategoryID = c.CategoryID) AS ProductCount
     FROM categories c WHERE c.CategoryID=?`;
   db.query(sql, [id], (err, rows) => {
     if (err) return res.status(500).json(err);
@@ -179,10 +200,10 @@ app.get('/api/publishers/:id', requireAuth, (req, res) => {
   });
 });
 
-// Extend books: include new fields
-function mapBookRow(row){
+// Extend products: include new fields
+function mapProductRow(row){
   return {
-    id: row.BookID || row.id,
+    id: row.ProductID || row.id,
     title: row.Title || row.title,
     author: row.Author || row.author,
     price: row.Price || row.price,
@@ -196,7 +217,7 @@ function mapBookRow(row){
     categoryName: row.CategoryName || row.categoryName || null
   };
 }
-app.get('/api/books', requireAuth, (req, res) => {
+app.get('/api/products', requireAuth, (req, res) => {
   const { page = 1, limit = 10, search = '', categoryId = '' } = req.query;
   const offset = (Number(page) - 1) * Number(limit);
   const like = `%${search}%`;
@@ -211,74 +232,166 @@ app.get('/api/books', requireAuth, (req, res) => {
     paramsCount.push(Number(categoryId));
   }
   const whereClause = whereParts.length ? 'WHERE ' + whereParts.join(' AND ') : '';
-  const countSql = `SELECT COUNT(*) AS total FROM books b ${whereClause}`;
+  const countSql = `SELECT COUNT(*) AS total FROM products b ${whereClause}`;
   db.query(countSql, paramsCount, (err, countRows) => {
     if (err) return res.status(500).json(err);
     const total = countRows[0]?.total || 0;
-    const dataSql = `SELECT b.*, c.CategoryName FROM books b LEFT JOIN categories c ON b.CategoryID=c.CategoryID ${whereClause} ORDER BY b.BookID DESC LIMIT ? OFFSET ?`;
+    const dataSql = `SELECT b.*, c.CategoryName FROM products b LEFT JOIN categories c ON b.CategoryID=c.CategoryID ${whereClause} ORDER BY b.ProductID DESC LIMIT ? OFFSET ?`;
     db.query(dataSql, [...paramsCount, Number(limit), Number(offset)], (err2, rows) => {
       if (err2) return res.status(500).json(err2);
-      res.json({ items: rows.map(mapBookRow), total, page: Number(page), limit: Number(limit) });
+      res.json({ items: rows.map(mapProductRow), total, page: Number(page), limit: Number(limit) });
+    });
+  });
+});
+// ===== Compatibility endpoints for SANPHAM / LOAISP (used by admin UI expecting /api/books) =====
+function mapSanPhamRow(row){
+  return {
+    id: row.MaSP,
+    title: row.TenSP,
+    price: Number(row.Gia || 0),
+    stock: row.TonKho != null ? Number(row.TonKho) : (row.Stock != null ? Number(row.Stock) : 0),
+    categoryId: row.MaLoai || null,
+    categoryName: row.TenLoai || null,
+    description: row.MoTa || null,
+    createdAt: row.CreatedAt || row.NgayTao || null,
+    status: row.Status || 'active',
+    image: row.HinhAnh || null
+  };
+}
+
+app.get('/api/books', requireAuth, (req, res) => {
+  const { page = 1, limit = 15, search = '', categoryId = '' } = req.query;
+  const offset = (Number(page) - 1) * Number(limit);
+  const params = [];
+  let where = '';
+  if (search) {
+    where += ' WHERE s.TenSP LIKE ?';
+    params.push('%' + search + '%');
+  }
+  if (categoryId) {
+    where += where ? ' AND s.MaLoai = ?' : ' WHERE s.MaLoai = ?';
+    params.push(Number(categoryId));
+  }
+  const countSql = `SELECT COUNT(*) AS total FROM SANPHAM s ${where}`;
+  db.query(countSql, params, (err, countRows) => {
+    if (err) return res.status(500).json(err);
+    const total = countRows[0]?.total || 0;
+    const dataSql = `SELECT s.*, l.TenLoai FROM SANPHAM s LEFT JOIN LOAISP l ON s.MaLoai = l.MaLoai ${where} ORDER BY s.MaSP DESC LIMIT ? OFFSET ?`;
+    db.query(dataSql, [...params, Number(limit), Number(offset)], (err2, rows) => {
+      if (err2) return res.status(500).json(err2);
+      res.json({ items: rows.map(mapSanPhamRow), total, page: Number(page), limit: Number(limit) });
     });
   });
 });
 
 app.get('/api/books/:id', requireAuth, (req, res) => {
-  db.query('SELECT b.*, c.CategoryName FROM books b LEFT JOIN categories c ON b.CategoryID=c.CategoryID WHERE b.BookID = ?', [req.params.id], (err, rows) => {
+  db.query('SELECT s.*, l.TenLoai FROM SANPHAM s LEFT JOIN LOAISP l ON s.MaLoai = l.MaLoai WHERE s.MaSP = ?', [req.params.id], (err, rows) => {
     if (err) return res.status(500).json(err);
-    if (!rows || rows.length === 0) return res.status(404).json({ message: 'Không tìm thấy sách' });
-    res.json(mapBookRow(rows[0]));
+    if (!rows || rows.length === 0) return res.status(404).json({ message: 'Không tìm thấy sản phẩm' });
+    res.json(mapSanPhamRow(rows[0]));
   });
 });
 
 app.post('/api/books', requireAuth, (req, res) => {
-  const { title, author, price, stock = 0, publisherId = null, categoryId = null, isbn = null, description = null, status = 'active' } = req.body;
-  if (!title || !author || price == null) return res.status(400).json({ message: 'Thiếu dữ liệu' });
-  const normStatus = ['active','inactive'].includes((status||'').toLowerCase()) ? status.toLowerCase() : 'active';
-  const sql = 'INSERT INTO books (Title, Author, Price, Stock, PublisherID, CategoryID, ISBN, Description, Status) VALUES (?,?,?,?,?,?,?,?,?)';
-  db.query(sql, [title, author, price, stock, publisherId, categoryId, isbn, description, normStatus], (err, result) => {
+  const { title, price = 0, stock = 0, categoryId = null, description = null, image = null, status = 'active' } = req.body || {};
+  if (!title) return res.status(400).json({ message: 'Thiếu title' });
+  const sql = 'INSERT INTO SANPHAM (TenSP, MaLoai, Gia, MoTa, HinhAnh) VALUES (?,?,?,?,?)';
+  db.query(sql, [title, categoryId, price, description, image], (err, result) => {
     if (err) return res.status(500).json(err);
-    db.query('SELECT b.*, c.CategoryName FROM books b LEFT JOIN categories c ON b.CategoryID=c.CategoryID WHERE b.BookID=?', [result.insertId], (err2, rows) => {
+    db.query('SELECT s.*, l.TenLoai FROM SANPHAM s LEFT JOIN LOAISP l ON s.MaLoai = l.MaLoai WHERE s.MaSP=?', [result.insertId], (err2, rows) => {
       if (err2) return res.status(500).json(err2);
-      res.status(201).json(mapBookRow(rows[0]));
+      res.status(201).json(mapSanPhamRow(rows[0]));
     });
   });
 });
 
 app.put('/api/books/:id', requireAuth, (req, res) => {
-  const { title, author, price, stock, publisherId, categoryId, isbn, description, status } = req.body;
-  const normStatus = status && ['active','inactive'].includes(status.toLowerCase()) ? status.toLowerCase() : undefined;
-  const fields = ['Title=?','Author=?','Price=?','Stock=?','PublisherID=?','CategoryID=?','ISBN=?','Description=?'];
-  const params = [title, author, price, stock, publisherId, categoryId, isbn, description];
-  if (normStatus) { fields.push('Status=?'); params.push(normStatus); }
-  const sql = `UPDATE books SET ${fields.join(', ')} WHERE BookID=?`;
-  params.push(req.params.id);
-  db.query(sql, params, err => {
+  const id = req.params.id;
+  const { title, price, stock, categoryId, description, status, image } = req.body || {};
+  // Build update dynamically
+  const fields = [];
+  const params = [];
+  if (title !== undefined) { fields.push('TenSP=?'); params.push(title); }
+  if (price !== undefined) { fields.push('Gia=?'); params.push(price); }
+  if (categoryId !== undefined) { fields.push('MaLoai=?'); params.push(categoryId); }
+  if (description !== undefined) { fields.push('MoTa=?'); params.push(description); }
+  if (image !== undefined) { fields.push('HinhAnh=?'); params.push(image); }
+  if (!fields.length) return res.status(400).json({ message: 'Không có trường để cập nhật' });
+  const sql = `UPDATE SANPHAM SET ${fields.join(', ')} WHERE MaSP=?`;
+  params.push(id);
+  db.query(sql, params, (err) => {
     if (err) return res.status(500).json(err);
-    db.query('SELECT b.*, c.CategoryName FROM books b LEFT JOIN categories c ON b.CategoryID=c.CategoryID WHERE b.BookID=?', [req.params.id], (err2, rows) => {
+    db.query('SELECT s.*, l.TenLoai FROM SANPHAM s LEFT JOIN LOAISP l ON s.MaLoai = l.MaLoai WHERE s.MaSP=?', [id], (err2, rows) => {
       if (err2) return res.status(500).json(err2);
-      res.json(mapBookRow(rows[0]));
-    });
-  });
-});
-
-// Adjust stock only
-app.put('/api/books/:id/stock', requireAuth, (req, res) => {
-  const { delta } = req.body; // số thay đổi (+/-)
-  if (typeof delta !== 'number') return res.status(400).json({ message: 'delta phải là number' });
-  db.query('UPDATE books SET Stock = Stock + ? WHERE BookID=?', [delta, req.params.id], err => {
-    if (err) return res.status(500).json(err);
-    db.query('SELECT b.*, c.CategoryName FROM books b LEFT JOIN categories c ON b.CategoryID=c.CategoryID WHERE b.BookID=?', [req.params.id], (err2, rows) => {
-      if (err2) return res.status(500).json(err2);
-      res.json(mapBookRow(rows[0]));
+      res.json(mapSanPhamRow(rows[0]));
     });
   });
 });
 
 app.delete('/api/books/:id', requireAuth, (req, res) => {
-  db.query('DELETE FROM books WHERE BookID=?', [req.params.id], err => {
+  db.query('DELETE FROM SANPHAM WHERE MaSP=?', [req.params.id], (err) => {
     if (err) return res.status(500).json(err);
-    res.json({ message: 'Đã xóa sách' });
+    res.json({ message: 'Đã xóa sản phẩm' });
+  });
+});
+
+
+app.get('/api/products/:id', requireAuth, (req, res) => {
+  db.query('SELECT b.*, c.CategoryName FROM products b LEFT JOIN categories c ON b.CategoryID=c.CategoryID WHERE b.ProductID = ?', [req.params.id], (err, rows) => {
+    if (err) return res.status(500).json(err);
+    if (!rows || rows.length === 0) return res.status(404).json({ message: 'Không tìm thấy sản phẩm' });
+    res.json(mapProductRow(rows[0]));
+  });
+});
+
+app.post('/api/products', requireAuth, (req, res) => {
+  const { title, author, price, stock = 0, publisherId = null, categoryId = null, isbn = null, description = null, status = 'active' } = req.body;
+  if (!title || !author || price == null) return res.status(400).json({ message: 'Thiếu dữ liệu' });
+  const normStatus = ['active','inactive'].includes((status||'').toLowerCase()) ? status.toLowerCase() : 'active';
+  const sql = 'INSERT INTO products (Title, Author, Price, Stock, PublisherID, CategoryID, ISBN, Description, Status) VALUES (?,?,?,?,?,?,?,?,?)';
+  db.query(sql, [title, author, price, stock, publisherId, categoryId, isbn, description, normStatus], (err, result) => {
+    if (err) return res.status(500).json(err);
+    db.query('SELECT b.*, c.CategoryName FROM products b LEFT JOIN categories c ON b.CategoryID=c.CategoryID WHERE b.ProductID=?', [result.insertId], (err2, rows) => {
+      if (err2) return res.status(500).json(err2);
+      res.status(201).json(mapProductRow(rows[0]));
+    });
+  });
+});
+
+app.put('/api/products/:id', requireAuth, (req, res) => {
+  const { title, author, price, stock, publisherId, categoryId, isbn, description, status } = req.body;
+  const normStatus = status && ['active','inactive'].includes(status.toLowerCase()) ? status.toLowerCase() : undefined;
+  const fields = ['Title=?','Author=?','Price=?','Stock=?','PublisherID=?','CategoryID=?','ISBN=?','Description=?'];
+  const params = [title, author, price, stock, publisherId, categoryId, isbn, description];
+  if (normStatus) { fields.push('Status=?'); params.push(normStatus); }
+  const sql = `UPDATE products SET ${fields.join(', ')} WHERE ProductID=?`;
+  params.push(req.params.id);
+  db.query(sql, params, err => {
+    if (err) return res.status(500).json(err);
+    db.query('SELECT b.*, c.CategoryName FROM products b LEFT JOIN categories c ON b.CategoryID=c.CategoryID WHERE b.ProductID=?', [req.params.id], (err2, rows) => {
+      if (err2) return res.status(500).json(err2);
+      res.json(mapProductRow(rows[0]));
+    });
+  });
+});
+
+// Adjust stock only
+app.put('/api/products/:id/stock', requireAuth, (req, res) => {
+  const { delta } = req.body; // số thay đổi (+/-)
+  if (typeof delta !== 'number') return res.status(400).json({ message: 'delta phải là number' });
+  db.query('UPDATE products SET Stock = Stock + ? WHERE ProductID=?', [delta, req.params.id], err => {
+    if (err) return res.status(500).json(err);
+    db.query('SELECT b.*, c.CategoryName FROM products b LEFT JOIN categories c ON b.CategoryID=c.CategoryID WHERE b.ProductID=?', [req.params.id], (err2, rows) => {
+      if (err2) return res.status(500).json(err2);
+      res.json(mapProductRow(rows[0]));
+    });
+  });
+});
+
+app.delete('/api/products/:id', requireAuth, (req, res) => {
+  db.query('DELETE FROM products WHERE ProductID=?', [req.params.id], err => {
+    if (err) return res.status(500).json(err);
+    res.json({ message: 'Đã xóa sản phẩm' });
   });
 });
 
@@ -307,7 +420,7 @@ app.get('/api/orders/:id', requireAuth, (req, res) => {
     if (err) return res.status(500).json(err);
     if (!rows.length) return res.status(404).json({ message: 'Không tìm thấy đơn hàng' });
     const order = rows[0];
-    db.query('SELECT od.*, b.Title FROM order_details od JOIN books b ON od.BookID=b.BookID WHERE od.OrderID=?', [id], (err2, items) => {
+    db.query('SELECT od.*, b.Title FROM order_details od JOIN products b ON od.ProductID=b.ProductID WHERE od.OrderID=?', [id], (err2, items) => {
       if (err2) return res.status(500).json(err2);
       res.json({ order, items });
     });
@@ -328,7 +441,7 @@ app.post('/api/stock/import', requireAuth, (req, res) => {
   const { items = [], note = '' } = req.body; // items: [{bookId, quantity}]
   if (!Array.isArray(items) || !items.length) return res.status(400).json({ message: 'Danh sách items trống' });
   const updates = items.map(it => new Promise((resolve, reject) => {
-    db.query('UPDATE books SET Stock = Stock + ? WHERE BookID=?', [it.quantity, it.bookId], err => {
+    db.query('UPDATE products SET Stock = Stock + ? WHERE ProductID=?', [it.quantity, it.productId], err => {
       if (err) return reject(err);
       resolve();
     });
